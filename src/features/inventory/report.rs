@@ -1,10 +1,12 @@
 use super::InventoryFacts;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) const JSON_SCHEMA_VERSION: u32 = 1;
+pub(super) const ASSET_SCHEMA_VERSION: u32 = 2;
 const SUPPORTED_SYSTEMS: [&str; 3] = ["linux", "macos", "windows"];
 const MAX_REPORT_BYTES: u64 = 16 * 1024;
 
@@ -21,6 +23,38 @@ pub(super) struct Inventory {
     pub(super) process_architecture: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub(super) memory_total_bytes: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) asset_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) collected_at_unix_secs: Option<u64>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+pub(super) fn unix_time() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|error| format!("system clock precedes the Unix epoch: {error}"))
+}
+
+pub(super) fn valid_asset_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 impl Inventory {
@@ -34,6 +68,8 @@ impl Inventory {
             kernel_release: facts.kernel_release,
             process_architecture: std::env::consts::ARCH.to_owned(),
             memory_total_bytes: facts.memory_total_bytes,
+            asset_id: None,
+            collected_at_unix_secs: None,
         }
     }
 }
@@ -62,7 +98,15 @@ pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 pub(super) fn parse_report(bytes: &[u8]) -> Result<Inventory, String> {
     let report: Inventory = serde_json::from_slice(bytes)
         .map_err(|error| format!("invalid inventory report: {error}"))?;
-    if report.schema_version != JSON_SCHEMA_VERSION
+    let valid_version = match report.schema_version {
+        JSON_SCHEMA_VERSION => report.asset_id.is_none() && report.collected_at_unix_secs.is_none(),
+        ASSET_SCHEMA_VERSION => {
+            report.asset_id.as_deref().is_some_and(valid_asset_id)
+                && report.collected_at_unix_secs.is_some_and(|time| time > 0)
+        }
+        _ => false,
+    };
+    if !valid_version
         || !SUPPORTED_SYSTEMS.contains(&report.os.as_str())
         || (report.os != "linux" && report.distribution_id.is_some())
         || report.xfetch_version.is_empty()
@@ -79,7 +123,7 @@ pub(super) fn parse_report(bytes: &[u8]) -> Result<Inventory, String> {
             .as_deref()
             .is_some_and(|value| !valid_kernel_release(value))
     {
-        return Err("inventory report does not match schema version 1".to_string());
+        return Err("inventory report does not match a supported schema".to_string());
     }
     Ok(report)
 }

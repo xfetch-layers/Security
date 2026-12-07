@@ -8,12 +8,21 @@ mod signed;
 
 use std::path::PathBuf;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
+    /// Collect a report tied to an operator-assigned asset ID.
+    Collect {
+        /// Opaque identifier assigned by the inventory operator.
+        #[arg(long)]
+        asset_id: String,
+    },
     /// Print the JSON Schema for reports.
-    Schema,
+    Schema {
+        #[arg(long, value_enum, default_value = "1")]
+        version: SchemaVersion,
+    },
     /// Sign a report and print its detached OpenSSH signature.
     Sign {
         report: PathBuf,
@@ -41,12 +50,29 @@ pub(crate) enum Action {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum SchemaVersion {
+    #[value(name = "1")]
+    V1,
+    #[value(name = "2")]
+    V2,
+}
+
 #[derive(clap::Args)]
 pub(crate) struct Signer {
     #[arg(long)]
     allowed_signers: PathBuf,
     #[arg(long)]
     identity: String,
+    /// Optional OpenSSH key revocation list or list of revoked public keys.
+    #[arg(long, value_name = "FILE")]
+    revoked_keys: Option<PathBuf>,
+    /// Require a signed report for the expected asset.
+    #[arg(long)]
+    asset_id: Option<String>,
+    /// Require a signed collection time no older than this many seconds.
+    #[arg(long, requires = "asset_id", value_parser = clap::value_parser!(u64).range(1..))]
+    max_age_secs: Option<u64>,
 }
 
 struct InventoryFacts {
@@ -57,8 +83,9 @@ struct InventoryFacts {
 
 pub(crate) fn run(action: Option<Action>, host_version: Option<&str>) -> Result<String, String> {
     match action {
-        None => collect(host_version),
-        Some(Action::Schema) => json_output(&schema::schema()),
+        None => collect(host_version, None),
+        Some(Action::Collect { asset_id }) => collect(host_version, Some(asset_id)),
+        Some(Action::Schema { version }) => json_output(&schema::schema(version)),
         Some(Action::Sign { report, key }) => signed::sign(&report, &key),
         Some(Action::Verify {
             report,
@@ -88,20 +115,23 @@ fn json_output(value: &impl serde::Serialize) -> Result<String, String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn collect(host_version: Option<&str>) -> Result<String, String> {
+fn collect(host_version: Option<&str>, asset_id: Option<String>) -> Result<String, String> {
     let version = host_version
         .filter(|version| !version.is_empty())
         .ok_or("missing XFETCH_VERSION in the layer request")?;
-    let output = json_output(&report::Inventory::from_facts(
-        collect_facts(),
-        version.to_owned(),
-    ))?;
+    let mut report = report::Inventory::from_facts(collect_facts(), version.to_owned());
+    if let Some(asset_id) = asset_id {
+        report.schema_version = report::ASSET_SCHEMA_VERSION;
+        report.asset_id = Some(asset_id);
+        report.collected_at_unix_secs = Some(report::unix_time()?);
+    }
+    let output = json_output(&report)?;
     report::parse_report(output.as_bytes())?;
     Ok(output)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-fn collect(_host_version: Option<&str>) -> Result<String, String> {
+fn collect(_host_version: Option<&str>, _asset_id: Option<String>) -> Result<String, String> {
     Err("inventory collection is supported on Linux, macOS, and Windows".to_string())
 }
 

@@ -94,7 +94,7 @@ fn describe() -> LayerDescription {
     description.commands = vec![LayerCommand {
         name: "security inventory".to_string(),
         description: "Collect, sign, verify or compare offline system reports".to_string(),
-        usage: "xfetch security inventory [schema|sign|verify|compare]".to_string(),
+        usage: "xfetch security inventory [collect|schema|sign|verify|compare]".to_string(),
     }];
     description
 }

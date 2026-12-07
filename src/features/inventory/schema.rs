@@ -1,8 +1,9 @@
-use super::report::JSON_SCHEMA_VERSION;
+use super::SchemaVersion;
+use super::report::{ASSET_SCHEMA_VERSION, JSON_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
-pub(super) fn schema() -> Value {
-    json!({
+pub(super) fn schema(version: SchemaVersion) -> Value {
+    let mut schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "xfetch inventory report",
         "type": "object",
@@ -22,5 +23,19 @@ pub(super) fn schema() -> Value {
         ],
         "if": { "properties": { "os": { "enum": ["macos", "windows"] } } },
         "then": { "properties": { "distribution_id": { "type": "null" } } }
-    })
+    });
+    if matches!(version, SchemaVersion::V2) {
+        schema["properties"]["schema_version"]["const"] = json!(ASSET_SCHEMA_VERSION);
+        schema["properties"]["asset_id"] = json!({
+            "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        });
+        schema["properties"]["collected_at_unix_secs"] = json!({
+            "type": "integer", "minimum": 1, "maximum": u64::MAX
+        });
+        schema["required"]
+            .as_array_mut()
+            .expect("required fields")
+            .extend([json!("asset_id"), json!("collected_at_unix_secs")]);
+    }
+    schema
 }
