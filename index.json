@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "catalog_version": "0.1.0",
+  "entries": [
+    {
+      "name": "security",
+      "description": "Offline security inventory and report signatures for XFetch",
+      "version": "0.1.0",
+      "kind": "layer",
+      "runtime": "native",
+      "path": ".",
+      "install": "security",
+      "sdk_version": "0.3.3",
+      "min_xfetch_version": "1.0.5"
+    }
+  ]
+}
