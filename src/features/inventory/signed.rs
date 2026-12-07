@@ -6,7 +6,7 @@ use super::report::{Inventory, load_report, read_bounded};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 const MAX_SIGNATURE_BYTES: u64 = 16 * 1024;
 const MAX_TRUST_BYTES: u64 = 256 * 1024;
@@ -47,7 +47,7 @@ pub(super) fn compare(
 }
 
 struct TrustedSigner<'a> {
-    allowed_signers: NamedTempFile,
+    allowed_signers: TempPath,
     identity: &'a str,
 }
 
@@ -72,21 +72,22 @@ impl<'a> TrustedSigner<'a> {
         let mut command = ssh_keygen("verify")?;
         command
             .arg("-f")
-            .arg(self.allowed_signers.path())
+            .arg(&self.allowed_signers)
             .arg("-I")
             .arg(self.identity)
             .arg("-s")
-            .arg(signature.path());
+            .arg(&signature);
         execute(command, &bytes)?;
         Ok(inventory)
     }
 }
 
-fn snapshot(path: &Path, limit: u64) -> Result<NamedTempFile, String> {
+fn snapshot(path: &Path, limit: u64) -> Result<TempPath, String> {
     let bytes = read_bounded(path, limit)?;
     let mut file = NamedTempFile::new()
         .map_err(|error| format!("cannot create a temporary verification file: {error}"))?;
     file.write_all(&bytes)
         .map_err(|error| format!("cannot write a temporary verification file: {error}"))?;
-    Ok(file)
+    // Close the handle before OpenSSH opens the file on Windows.
+    Ok(file.into_temp_path())
 }
