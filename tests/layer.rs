@@ -138,8 +138,8 @@ fn signs_verifies_and_compares_exact_report_bytes() {
         std::fs::write(sig, signature).unwrap();
     }
 
-    let verify = |identity| {
-        inventory(&[
+    let verify = |identity, options: &[&str]| {
+        let mut args = vec![
             "verify",
             path(&before),
             "--signature",
@@ -148,7 +148,9 @@ fn signs_verifies_and_compares_exact_report_bytes() {
             path(&trust),
             "--identity",
             identity,
-        ])
+        ];
+        args.extend_from_slice(options);
+        inventory(&args)
     };
     let comparison = || {
         inventory(&[
@@ -165,9 +167,32 @@ fn signs_verifies_and_compares_exact_report_bytes() {
             "ci@example.org",
         ])
     };
-    let verified: Value = serde_json::from_str(&successful(verify("ci@example.org"))).unwrap();
+    let verified: Value = serde_json::from_str(&successful(verify("ci@example.org", &[]))).unwrap();
     assert_eq!(verified["verified"], true);
-    assert_eq!(verify("someone-else@example.org").exit_code, 1);
+    assert_eq!(verify("someone-else@example.org", &[]).exit_code, 1);
+
+    let revoked = at("revoked keys");
+    std::fs::write(&revoked, &public_key).unwrap();
+    let rejected = verify("ci@example.org", &["--revoked-keys", path(&revoked)]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stdout.is_empty());
+
+    if std::env::var_os("XFETCH_TEST_SSH_AGENT").is_some() {
+        let output = Command::new("ssh-add").arg(&key).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let agent_signature = successful(inventory(&[
+            "sign",
+            path(&before),
+            "--key",
+            path(&at("test key.pub")),
+        ]));
+        std::fs::write(&before_sig, agent_signature).unwrap();
+        successful(verify("ci@example.org", &[]));
+    }
 
     let changes: Value = serde_json::from_str(&successful(comparison())).unwrap();
     assert_eq!(
@@ -183,8 +208,53 @@ fn signs_verifies_and_compares_exact_report_bytes() {
     assert_eq!(rejected.exit_code, 1);
     assert!(rejected.stdout.is_empty());
 
+    let mut asset_report: Value = serde_json::from_str(&successful(inventory(&[
+        "collect",
+        "--asset-id",
+        "fleet-01",
+    ])))
+    .unwrap();
+    let save_asset = |asset: &Value, report: &Path, signature: &Path| {
+        write_report(report, asset);
+        let sig = successful(inventory(&["sign", path(report), "--key", path(&key)]));
+        std::fs::write(signature, sig).unwrap();
+    };
+    save_asset(&asset_report, &before, &before_sig);
+    successful(verify(
+        "ci@example.org",
+        &["--asset-id", "fleet-01", "--max-age-secs", "3600"],
+    ));
+    assert!(
+        verify("ci@example.org", &["--asset-id", "fleet-02"])
+            .stderr
+            .contains("expected asset")
+    );
+
+    let time = asset_report["collected_at_unix_secs"].as_u64().unwrap();
+    save_asset(&asset_report, &after, &after_sig);
+    let same_asset: Value = serde_json::from_str(&successful(comparison())).unwrap();
+    assert_eq!(same_asset["asset_id"], "fleet-01");
+    asset_report["asset_id"] = json!("fleet-02");
+    save_asset(&asset_report, &after, &after_sig);
+    assert!(comparison().stderr.contains("same asset"));
+    asset_report["asset_id"] = json!("fleet-01");
+    asset_report["collected_at_unix_secs"] = json!(time - 60);
+    save_asset(&asset_report, &after, &after_sig);
+    assert!(comparison().stderr.contains("newer than"));
+
+    for (timestamp, reason) in [(time - 7200, "maximum age"), (time + 7200, "future")] {
+        asset_report["collected_at_unix_secs"] = json!(timestamp);
+        save_asset(&asset_report, &before, &before_sig);
+        let rejected = verify(
+            "ci@example.org",
+            &["--asset-id", "fleet-01", "--max-age-secs", "3600"],
+        );
+        assert_eq!(rejected.exit_code, 1);
+        assert!(rejected.stderr.contains(reason), "{}", rejected.stderr);
+    }
+
     std::fs::write(&before, vec![b' '; 16 * 1024 + 1]).unwrap();
-    let oversized = verify("ci@example.org");
+    let oversized = verify("ci@example.org", &[]);
     assert_eq!(oversized.exit_code, 1);
     assert!(oversized.stderr.contains("exceeds 16384 bytes"));
 }
@@ -195,4 +265,30 @@ fn write_report(path: &Path, report: &Value) {
 
 fn path(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+#[test]
+fn collects_and_validates_asset_reports() {
+    let report: Value = serde_json::from_str(&successful(inventory(&[
+        "collect",
+        "--asset-id",
+        "fleet-01",
+    ])))
+    .unwrap();
+    let schema: Value =
+        serde_json::from_str(&successful(inventory(&["schema", "--version", "2"]))).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["asset_id"], "fleet-01");
+    assert!(report["collected_at_unix_secs"].as_u64().unwrap() > 0);
+    assert!(
+        report
+            .as_object()
+            .unwrap()
+            .keys()
+            .eq(schema["properties"].as_object().unwrap().keys())
+    );
+    assert_eq!(
+        inventory(&["collect", "--asset-id", "invalid asset"]).exit_code,
+        1
+    );
 }

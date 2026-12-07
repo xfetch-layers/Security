@@ -70,6 +70,32 @@ accounts, IPs, serial numbers and process lists. A signature authenticates the
 report bytes according to your trust list. The signer is responsible for
 the accuracy of the observations and the time and machine they refer to.
 
+## Asset-bound reports
+
+Existing version 1 reports and signatures remain supported. Use an opaque
+operator-assigned ID to collect a version 2 report with a signed collection
+time. Keep the mapping from asset IDs to authorized signing keys outside the
+report and supply the matching trust file when verifying.
+
+```sh
+xfetch security inventory collect --asset-id fleet-01 > inventory.json
+xfetch security inventory schema --version 2
+xfetch security inventory sign inventory.json --key ./inventory-key > inventory.sig
+xfetch security inventory verify inventory.json --signature inventory.sig \
+  --allowed-signers ./fleet-01.signers --identity fleet-01 \
+  --asset-id fleet-01 --max-age-secs 86400
+```
+
+Add `--revoked-keys FILE` to verification or comparison to supply an
+OpenSSH key revocation list or a file of revoked public keys. Remove a
+compromised key from the trust list and keep the revocation data current.
+When supplied, the revocation file is limited to 1 MiB. A maximum age
+requires an expected asset ID and rejects reports from the future. For a
+comparison it applies to both inputs, so use a policy appropriate for the
+age of the baseline. Reports with an asset ID must describe the same asset
+and be provided in chronological order. See [the security policy](SECURITY.md)
+for the remaining trust assumptions.
+
 ## Development
 
 Protocol handling lives in `src/main.rs`. Inventory, the first feature, lives
@@ -85,3 +111,5 @@ cargo test --locked
 
 The implementation builds on [XFetch PR #222](https://github.com/xfetch-cli/xfetch/pull/222).
 This project is distributed under [GPL-3.0-only](LICENSE).
+
+Release builds and branch rules are described in [the release guide](docs/release.md).

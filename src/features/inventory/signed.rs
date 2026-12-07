@@ -2,7 +2,7 @@ use super::Signer;
 use super::compare;
 use super::json_output;
 use super::openssh::{absolute, execute, ssh_keygen};
-use super::report::{Inventory, load_report, read_bounded};
+use super::report::{Inventory, load_report, read_bounded, unix_time, valid_asset_id};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -10,6 +10,7 @@ use tempfile::{NamedTempFile, TempPath};
 
 const MAX_SIGNATURE_BYTES: u64 = 16 * 1024;
 const MAX_TRUST_BYTES: u64 = 256 * 1024;
+const MAX_REVOCATION_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn sign(report: &Path, key: &Path) -> Result<String, String> {
     let (bytes, _) = load_report(report)?;
@@ -26,11 +27,16 @@ pub(super) fn sign(report: &Path, key: &Path) -> Result<String, String> {
 pub(super) fn verify(report: &Path, signature: &Path, signer: &Signer) -> Result<String, String> {
     let trusted = TrustedSigner::load(signer)?;
     let inventory = trusted.verify(report, signature)?;
-    json_output(&json!({
+    let mut result = json!({
         "verified": true,
         "identity": signer.identity,
         "schema_version": inventory.schema_version,
-    }))
+    });
+    if let Some(asset_id) = inventory.asset_id {
+        result["asset_id"] = json!(asset_id);
+        result["collected_at_unix_secs"] = json!(inventory.collected_at_unix_secs);
+    }
+    json_output(&result)
 }
 
 pub(super) fn compare(
@@ -43,12 +49,26 @@ pub(super) fn compare(
     let trusted = TrustedSigner::load(signer)?;
     let before = trusted.verify(before, before_signature)?;
     let after = trusted.verify(after, after_signature)?;
-    json_output(&compare::compare(&before, &after, &signer.identity))
+    if before.asset_id != after.asset_id {
+        return Err("inventory reports must describe the same asset".into());
+    }
+    if before.collected_at_unix_secs > after.collected_at_unix_secs {
+        return Err("baseline inventory is newer than the comparison report".into());
+    }
+    let mut result = compare::compare(&before, &after, &signer.identity);
+    if let Some(asset_id) = after.asset_id {
+        result["asset_id"] = json!(asset_id);
+        result["before_collected_at_unix_secs"] = json!(before.collected_at_unix_secs);
+        result["after_collected_at_unix_secs"] = json!(after.collected_at_unix_secs);
+    }
+    json_output(&result)
 }
 
 struct TrustedSigner<'a> {
     allowed_signers: TempPath,
-    identity: &'a str,
+    revoked_keys: Option<TempPath>,
+    signer: &'a Signer,
+    now: Option<u64>,
 }
 
 impl<'a> TrustedSigner<'a> {
@@ -58,11 +78,26 @@ impl<'a> TrustedSigner<'a> {
                 "signer identity must be nonempty and contain no control characters".into(),
             );
         }
-        // Both sides of a comparison must use the same trust list.
+        if signer
+            .asset_id
+            .as_deref()
+            .is_some_and(|id| !valid_asset_id(id))
+        {
+            return Err("invalid expected asset ID".into());
+        }
+        // Both signatures in a comparison use the same trust and time policy.
+        let now = signer.max_age_secs.map(|_| unix_time()).transpose()?;
         let allowed_signers = snapshot(&signer.allowed_signers, MAX_TRUST_BYTES)?;
+        let revoked_keys = signer
+            .revoked_keys
+            .as_deref()
+            .map(|path| snapshot(path, MAX_REVOCATION_BYTES))
+            .transpose()?;
         Ok(Self {
             allowed_signers,
-            identity: &signer.identity,
+            revoked_keys,
+            signer,
+            now,
         })
     }
 
@@ -74,11 +109,35 @@ impl<'a> TrustedSigner<'a> {
             .arg("-f")
             .arg(&self.allowed_signers)
             .arg("-I")
-            .arg(self.identity)
+            .arg(&self.signer.identity)
             .arg("-s")
             .arg(&signature);
+        if let Some(revoked_keys) = &self.revoked_keys {
+            command.arg("-r").arg(revoked_keys);
+        }
         execute(command, &bytes)?;
+        self.verify_asset(&inventory)?;
         Ok(inventory)
+    }
+
+    fn verify_asset(&self, inventory: &Inventory) -> Result<(), String> {
+        if let Some(expected) = &self.signer.asset_id
+            && inventory.asset_id.as_ref() != Some(expected)
+        {
+            return Err("signed inventory does not match the expected asset".into());
+        }
+        if let Some((now, max_age)) = self.now.zip(self.signer.max_age_secs) {
+            let time = inventory
+                .collected_at_unix_secs
+                .ok_or("inventory has no signed collection time")?;
+            let age = now
+                .checked_sub(time)
+                .ok_or("inventory collection time is in the future")?;
+            if age > max_age {
+                return Err("inventory report exceeds the maximum age".into());
+            }
+        }
+        Ok(())
     }
 }
 
