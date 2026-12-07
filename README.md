@@ -1,115 +1,152 @@
-# XFetch Security Layer
+# XFetch Security
 
-Optional native layer for collecting and comparing signed offline inventory
-reports with XFetch. Install it once to use the commands under `xfetch security`.
+[![CI on dev](https://github.com/xfetch-layers/Security/actions/workflows/ci.yml/badge.svg?branch=dev&event=push)](https://github.com/xfetch-layers/Security/actions/workflows/ci.yml?query=branch%3Adev+event%3Apush)
 
-## Install
+Collect system inventory offline, sign a snapshot with OpenSSH, and compare
+two signed snapshots to see what changed. Security is an optional native
+[XFetch](https://github.com/xfetch-cli/xfetch) layer for Linux, macOS, and
+Windows.
 
-Requires XFetch 1.0.5 or later with native layer support, Rust 1.97 or later
-for a source build, and OpenSSH 8.1 or later for signing and verification.
-The source installer uses the checkout's directory name. Clone or rename
-the directory to lowercase `security` before installing from its root:
+[Try the demo](#try-it) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Release guide](docs/release.md)
 
-```sh
-xfetch layer install .
-xfetch layer info security
+## Try it
+
+The source preview is on the [development branch](https://github.com/xfetch-layers/Security/tree/dev).
+To build it, use XFetch 1.0.5 or later with native layer support and Rust
+1.97 or later. Signing and verification also require OpenSSH 8.1 or later
+on an absolute entry in your `PATH`.
+
+```bash
+git clone --branch dev --single-branch https://github.com/xfetch-layers/Security.git security
+cd security
+cargo build --release --locked
+xfetch layer install ./target/release/xfetch-layer-security
 xfetch security inventory --help
 ```
 
-For a checkout with a different directory name, build with
-`cargo build --release --locked` and install the binary with
-`xfetch layer install ./target/release/xfetch-layer-security`
-(append `.exe` on Windows).
+Append `.exe` to the binary path on Windows. The source build can download
+dependencies. The inventory commands can run offline after installation.
 
-A source install fetches build dependencies. Inventory commands run offline
-after installation. Native layers run with the current user's privileges.
-Install this layer from a trusted checkout.
+### Sign a report and check its integrity
 
-## Collect and sign a report
+Use Bash for the demo. It creates a disposable key and trust file in a new
+temporary directory.
 
-```sh
+```bash
+cd "$(mktemp -d)"
+ssh-keygen -q -t ed25519 -N '' -f demo-key
+printf 'demo %s\n' "$(cat demo-key.pub)" > allowed_signers
+
 xfetch security inventory > inventory.json
-xfetch security inventory schema
-xfetch security inventory sign inventory.json --key ./inventory-key > inventory.sig
-```
-
-Supply an OpenSSH private key, or a public key whose corresponding private
-key is loaded in a local `ssh-agent`. For unattended runs, prefer the agent
-for an encrypted key. The directory containing OpenSSH must be an absolute
-entry in `PATH`. Use a shell that preserves native command output bytes when
-redirecting, such as Bash or PowerShell 7.4+.
-
-## Verify and compare
-
-Obtain the signer's public key through a trusted channel. Put an entry such
-as `inventory@example.org ssh-ed25519 AAAA…` in a local OpenSSH
-`allowed_signers` file, replacing the example key with the real public key.
-
-```sh
+xfetch security inventory sign inventory.json --key ./demo-key > inventory.sig
 xfetch security inventory verify inventory.json --signature inventory.sig \
-  --allowed-signers ./allowed_signers --identity inventory@example.org
-
-xfetch security inventory compare before.json inventory.json \
-  --before-signature before.sig --after-signature inventory.sig \
-  --allowed-signers ./allowed_signers --identity inventory@example.org
+  --allowed-signers ./allowed_signers --identity demo
 ```
 
-Comparison requires both reports to verify against the supplied trust list
-and identity. It reports changed fields and marks missing measurements as
-unavailable. The signature covers the original bytes, so formatting or
-editing a report afterward invalidates it. The signing namespace is
-`xfetch-inventory`, shared with the prototype. Reports are limited to 16 KiB,
-signatures to 16 KiB and trust lists to 256 KiB.
+The verification result confirms the identity and schema version.
 
-## Report scope
+```json
+{
+  "identity": "demo",
+  "schema_version": 1,
+  "verified": true
+}
+```
+
+Try verifying a copy after adding a newline. The JSON values are the same,
+but OpenSSH rejects it because the signature covers the original bytes.
+
+```bash
+cp inventory.json edited.json
+printf '\n' >> edited.json
+xfetch security inventory verify edited.json --signature inventory.sig \
+  --allowed-signers ./allowed_signers --identity demo
+```
+
+### Compare two signed snapshots
+
+Use a baseline and a later capture from the same asset. Each snapshot
+needs its own detached signature.
+
+```bash
+xfetch security inventory compare before.json after.json \
+  --before-signature before.sig --after-signature after.sig \
+  --allowed-signers ./allowed_signers --identity fleet-01
+```
+
+Both signatures must verify before the comparison can report changes.
+Missing measurements are marked as unavailable. This example shows a RAM
+upgrade from 8 GiB to 16 GiB.
+
+```json
+{
+  "differences": [
+    {
+      "after": 17179869184,
+      "before": 8589934592,
+      "field": "memory_total_bytes",
+      "status": "changed"
+    }
+  ],
+  "identity": "fleet-01",
+  "schema_version": 1
+}
+```
+
+## Inventory and trust
 
 The report includes the XFetch version, operating system, process architecture,
-kernel release or Windows build, total RAM in bytes and Linux distribution
-ID. Unavailable measurements are represented by `null`. It omits hostnames,
-accounts, IPs, serial numbers and process lists. A signature authenticates the
-report bytes according to your trust list. The signer is responsible for
-the accuracy of the observations and the time and machine they refer to.
+kernel release or Windows build, total RAM in bytes, and Linux distribution
+ID. Unavailable measurements are represented by `null`. Hostnames, user
+accounts, IPs, serial numbers, and process lists are omitted.
 
-## Asset-bound reports
+The signature authenticates the report bytes according to your local trust
+list. Obtain signing public keys through a trusted channel. For unattended
+signing with an encrypted key, load it in `ssh-agent` and pass the associated
+public key to `--key`. Use a shell that preserves native command output bytes
+when redirecting, such as Bash or PowerShell 7.4 or later.
 
-Existing version 1 reports and signatures remain supported. Use an opaque
-operator-assigned ID to collect a version 2 report with a signed collection
-time. Keep the mapping from asset IDs to authorized signing keys outside the
-report and supply the matching trust file when verifying.
+Version 1 reports remain supported. For fleet use, collect a version 2 report
+with a signed asset ID and collection time. Keep the mapping from asset IDs
+to authorized signing keys outside the report.
 
-```sh
+```bash
 xfetch security inventory collect --asset-id fleet-01 > inventory.json
-xfetch security inventory schema --version 2
 xfetch security inventory sign inventory.json --key ./inventory-key > inventory.sig
 xfetch security inventory verify inventory.json --signature inventory.sig \
   --allowed-signers ./fleet-01.signers --identity fleet-01 \
   --asset-id fleet-01 --max-age-secs 86400
+xfetch security inventory schema --version 2
 ```
 
-Add `--revoked-keys FILE` to verification or comparison to supply an
+Use `--revoked-keys FILE` with verification or comparison to supply an
 OpenSSH key revocation list or a file of revoked public keys. Remove a
-compromised key from the trust list and keep the revocation data current.
-When supplied, the revocation file is limited to 1 MiB. A maximum age
-requires an expected asset ID and rejects reports from the future. For a
-comparison it applies to both inputs, so use a policy appropriate for the
-age of the baseline. Reports with an asset ID must describe the same asset
-and be provided in chronological order. See [the security policy](SECURITY.md)
-for the remaining trust assumptions.
+compromised key from the trust list and keep revocation data current. A
+maximum age requires an expected asset ID and rejects reports from the
+future. It applies to both inputs of a comparison. Asset-bound reports must
+describe the same asset and appear in chronological order.
+
+Reports and signatures are limited to 16 KiB, trust lists to 256 KiB, and
+revocation files to 1 MiB. The signing namespace is `xfetch-inventory`.
+Native layers run with the current user's privileges. See the
+[security policy](SECURITY.md) for reporting and the remaining trust assumptions.
 
 ## Development
 
-Protocol handling lives in `src/main.rs`. Inventory, the first feature, lives
-in `src/features/inventory/`. The manifest and catalog describe one installable
-layer, following the [Layers developer reference](https://github.com/xfetch-layers/dev).
-The XFetch layer SDK is pinned to a Git revision and recorded in `Cargo.lock`.
+The XFetch Layers protocol entry point is in `src/main.rs`. Inventory is
+organized in `src/features/inventory/` following the
+[developer layer reference](https://github.com/xfetch-layers/dev). The layer
+SDK is pinned to a Git revision and recorded in `Cargo.lock`.
 
-```sh
+```bash
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The implementation builds on [XFetch PR #222](https://github.com/xfetch-cli/xfetch/pull/222).
-This project is distributed under [GPL-3.0-only](LICENSE).
+[CI](https://github.com/xfetch-layers/Security/actions) exercises the inventory
+on Linux, macOS, and Windows, and audits the Rust lockfile with RustSec. See
+the [release guide](docs/release.md) for publishing and verifying binaries.
 
-Release builds and branch rules are described in [the release guide](docs/release.md).
+This implementation builds on [XFetch PR #222](https://github.com/xfetch-cli/xfetch/pull/222)
+and is distributed under [GPL-3.0-only](LICENSE).
