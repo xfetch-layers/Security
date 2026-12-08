@@ -7,7 +7,16 @@ two signed snapshots to see what changed. Security is an optional native
 [XFetch](https://github.com/xfetch-cli/xfetch) layer for Linux, macOS, and
 Windows.
 
-[Try the demo](#try-it) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Release guide](docs/release.md)
+[Features](#features) · [Try the demo](#try-it) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [Release guide](docs/release.md)
+
+## Features
+
+| Feature | Command | Documentation | Description |
+| --- | --- | --- | --- |
+| Inventory | `xfetch security inventory` | [Inventory README](src/features/inventory/README.md) | Collect, sign, verify, and compare offline system reports. |
+| Metadata | `xfetch security metadata <FILE>` | [Metadata README](src/features/metadata/README.md) | Show file or directory metadata. |
+
+See [docs/features.md](docs/features.md) for the layer structure and how to add a feature.
 
 ## Try it
 
@@ -133,10 +142,10 @@ Native layers run with the current user's privileges. See the
 
 ## Development
 
-The XFetch Layers protocol entry point is in `src/main.rs`. Inventory is
-organized in `src/features/inventory/` following the
-[developer layer reference](https://github.com/xfetch-layers/dev). The layer
-SDK is pinned to a Git revision and recorded in `Cargo.lock`.
+The layer entry point is `src/main.rs`; protocol handling lives in
+`src/features/layer.rs`. The internal feature architecture, including how to
+add a feature, is documented in [docs/features.md](docs/features.md). The
+layer SDK is pinned to a Git revision and recorded in `Cargo.lock`.
 
 ```bash
 cargo fmt --all -- --check
