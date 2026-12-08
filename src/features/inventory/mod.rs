@@ -8,7 +8,10 @@ mod signed;
 
 use std::path::PathBuf;
 
-use clap::{Subcommand, ValueEnum};
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use xfetch_layer_api::{LayerCommand, LayerRequest};
+
+use super::feature::Feature;
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
@@ -81,7 +84,52 @@ struct InventoryFacts {
     memory_total_bytes: Option<u64>,
 }
 
-pub(crate) fn run(action: Option<Action>, host_version: Option<&str>) -> Result<String, String> {
+#[derive(Parser)]
+#[command(
+    name = "inventory",
+    about = "Collect, sign, verify or compare offline system reports",
+    disable_help_subcommand = true
+)]
+struct InventoryCli {
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+pub(crate) struct InventoryFeature;
+
+pub(crate) static FEATURE: InventoryFeature = InventoryFeature;
+
+impl Feature for InventoryFeature {
+    fn name(&self) -> &'static str {
+        "inventory"
+    }
+
+    fn command(&self) -> clap::Command {
+        InventoryCli::command()
+    }
+
+    fn run(&self, matches: &ArgMatches, request: &LayerRequest) -> Result<String, String> {
+        let cli = InventoryCli::from_arg_matches(matches)
+            .map_err(|error| format!("invalid inventory arguments: {error}"))?;
+        execute(
+            cli.action,
+            request.env.get("XFETCH_VERSION").map(String::as_str),
+        )
+    }
+
+    fn describe(&self) -> LayerCommand {
+        LayerCommand {
+            name: "security inventory".to_string(),
+            description: "Collect, sign, verify or compare offline system reports".to_string(),
+            usage: "xfetch security inventory [collect|schema|sign|verify|compare]".to_string(),
+        }
+    }
+}
+
+pub(crate) fn execute(
+    action: Option<Action>,
+    host_version: Option<&str>,
+) -> Result<String, String> {
     match action {
         None => collect(host_version, None),
         Some(Action::Collect { asset_id }) => collect(host_version, Some(asset_id)),
