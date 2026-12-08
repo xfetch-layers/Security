@@ -1,0 +1,98 @@
+name: Build release artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag pointing at the main commit running this workflow
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release artifact (${{ matrix.target }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            extension: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            extension: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            extension: .exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_TARGET: ${{ matrix.target }}
+      EXE_EXTENSION: ${{ matrix.extension }}
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - name: Validate tag syntax
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release commit and version
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "The tag must point to the main commit that started this workflow."
+            exit 1
+          fi
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          package = re.search(r'^version = "([^"]+)"$', Path("Cargo.toml").read_text(), re.M)[1]
+          manifest = json.loads(Path("xfetch-layer.json").read_text())
+          catalog = json.loads(Path("index.json").read_text())
+          versions = [package, manifest["version"], catalog["catalog_version"], catalog["entries"][0]["version"]]
+          if any(f"v{version}" != os.environ["RELEASE_TAG"] for version in versions):
+              raise SystemExit("Tag, package, manifest and catalog versions must match")
+          PY
+      - run: rustup toolchain install 1.100.1 --profile minimal --target "$RELEASE_TARGET"
+      - name: Test and build locked dependencies
+        run: |
+          cargo +1.100.1 test --locked --target "$RELEASE_TARGET"
+          cargo +1.100.1 build --release --locked --target "$RELEASE_TARGET"
+      - name: Package binary and checksum
+        run: |
+          python - <<'PY'
+          import hashlib, os, tarfile
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          target = os.environ["RELEASE_TARGET"]
+          binary = f"xfetch-layer-security{os.environ['EXE_EXTENSION']}"
+          Path("dist").mkdir(exist_ok=True)
+          archive = Path("dist") / f"xfetch-layer-security-{tag}-{target}.tar.gz"
+          with tarfile.open(archive, "w:gz") as artifact:
+              artifact.add(Path("target") / target / "release" / binary, arcname=binary)
+              artifact.add("LICENSE")
+          with archive.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n")
+          PY
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xfetch-layer-security-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
