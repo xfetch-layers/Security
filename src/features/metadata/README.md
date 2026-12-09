@@ -78,4 +78,4 @@ src/features/metadata/
 ```
 
 The feature follows the common `Feature` contract described in
-[docs/features.md](../../../docs/features.md).
+[docs/en/04-development.md](../../../docs/en/04-development.md).

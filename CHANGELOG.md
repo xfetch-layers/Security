@@ -7,8 +7,8 @@
 - Add the `metadata` feature: `xfetch security metadata <FILE> [--json]`
   reports file or directory metadata, including permissions, ownership,
   timestamps, symlinks and platform-specific fields.
-- Add per-feature README files and `docs/features.md` to document commands,
-  behavior, internal organization and the feature contract.
+- Add per-feature README files and the bilingual `docs/` guides to document
+  commands, behavior, inventory trust, internal organization and releases.
 - Port the offline inventory prototype from XFetch PR #222 to the optional
   native `security` layer.
 - Add a versioned report schema, detached OpenSSH signatures, signature
@@ -24,3 +24,5 @@
   dispatch; each feature owns its Clap command, execution and description.
   Adding a feature now requires a new directory plus one entry in
   `features/mod.rs`. The XFetch Layers API is unchanged.
+- Minimized the root README and split the detail into `docs/README.md` with
+  English (`docs/en/`) and Spanish (`docs/es/`) guides.
