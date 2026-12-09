@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Use [Report a vulnerability](https://github.com/xfetch-layers/Security/security/advisories/new)
+Use [Report a vulnerability](https://github.com/xfetch-layers/security/security/advisories/new)
 to contact repository maintainers privately. If the private form is unavailable,
 contact an organization maintainer privately and ask for a secure reporting
 channel. Include the affected version, platform, impact and relevant diagnostics.
